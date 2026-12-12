@@ -117,9 +117,13 @@
       services not running={{ state_before.required_services | dict2items | rejectattr('value', 'equalto', 'Running') | items2dict }}
     quiet: true
 
+# Patch files are downloaded only in a patch run (right before installing), never in a
+# pre-check-only run, so no .msu/.cab/.msi is left on a server that is not patched.
 - name: Download and check the patch files
   ansible.builtin.include_tasks: download.yml
-  when: win_patches | length > 0
+  when:
+    - (patch_mode | default('patch')) == 'patch'
+    - win_patches | length > 0
 
 - name: Record the pre-check result
   ansible.builtin.set_fact:
