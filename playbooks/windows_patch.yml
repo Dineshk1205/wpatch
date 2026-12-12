@@ -82,6 +82,13 @@
               failed_step: "{{ ansible_failed_task.name | default('') }}"
               error: "{{ ansible_failed_result.msg | default('') }}"
 
+        - name: Delete any downloaded patch files from this server
+          ansible.windows.win_file:
+            path: "{{ win_patch_dir }}"
+            state: absent
+          when: win_cleanup_patch_files | default(true) | bool
+          ignore_errors: true
+
         - name: Stop work on this server
           ansible.builtin.fail:
             msg: "Pre-check failed at '{{ ansible_failed_task.name | default('') }}': {{ ansible_failed_result.msg | default('') }}"
