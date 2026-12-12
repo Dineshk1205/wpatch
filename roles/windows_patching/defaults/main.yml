@@ -14,13 +14,11 @@ change_number_pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,39}$'   # 3-40 characters, 
 
 # ---------------------------------------------------------------------------
 # Patch server and selection
-#   win_patch_base_url      folder with the .msu files and SHA256SUMS.txt (set on the AAP job template)
-#   win_patch_checksum_file "<sha256>  <file>.msu" per line (sha256sum format)
+#   win_patch_base_url      folder with the .msu files, directory listing on (set on the AAP job template)
 #   win_patch_select        ALL, or KB numbers / file names separated by commas (survey text)
 # Install order is by KB number, oldest first (checkpoint updates before the latest update).
 # ---------------------------------------------------------------------------
 win_patch_base_url: ""
-win_patch_checksum_file: SHA256SUMS.txt
 win_patch_select: ""
 win_patch_dir: 'C:\AAP\patches'
 win_patch_validate_certs: true
