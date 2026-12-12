@@ -1,0 +1,38 @@
+---
+# Deletes this VM's snapshots made by this automation (name starts with
+# "aap-prepatch-") once they are snapshot_retention_days old.
+# Snapshots made by people are never touched.
+
+- name: Clean up expired pre-patch snapshots
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_shell_type: sh
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _retention_seconds: "{{ (snapshot_retention_days | int) * 86400 }}"
+    # Naive UTC time, so it can be compared with the parsed snapshot times (vCenter returns UTC).
+    _now_utc: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%S') }}"
+  block:
+    - name: List the VM's snapshots
+      vmware.vmware.vm_snapshot_info:
+        uuid: "{{ vmware_instance_uuid }}"
+        use_instance_uuid: true
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+      register: _snap_list
+
+    - name: Delete pre-patch snapshots older than {{ snapshot_retention_days }} days
+      vmware.vmware.vm_snapshot:
+        uuid: "{{ vmware_instance_uuid }}"
+        use_instance_uuid: true
+        snapshot_id: "{{ item.id }}"
+        state: absent
+        timeout: 3600
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+      loop: "{{ _snap_list.snapshots | selectattr('name', 'match', '^' ~ snapshot_name_prefix ~ '-') | list }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.creation_time }})"
+      when: >-
+        ((_now_utc | to_datetime('%Y-%m-%dT%H:%M:%S'))
+         - (item.creation_time[:19] | to_datetime('%Y-%m-%dT%H:%M:%S'))).total_seconds()
+        >= (_retention_seconds | int)

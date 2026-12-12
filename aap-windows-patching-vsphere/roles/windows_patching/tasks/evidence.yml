@@ -1,0 +1,123 @@
+---
+# Patch evidence for the change record. Runs after validation passed.
+#   1. Reads proof from Windows: each KB with its install date, OS build, last boot
+#   2. Saves it as JSON on the server:  C:\ProgramData\AAP\patch-evidence\<change>_<server>_<time>.json
+#   3. Writes an entry to the Windows Application event log (source AAP-Patching)
+#   4. Keeps it in patch_evidence for the job output and the summary
+
+- name: Read the evidence from Windows
+  ansible.windows.win_powershell:
+    script: |
+      param([string[]]$Kbs)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $cv = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+      $os = Get-CimInstance -ClassName Win32_OperatingSystem
+      $hotfixes = @(Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $Kbs -contains $_.HotFixID } | ForEach-Object {
+          [pscustomobject]@{
+              kb           = $_.HotFixID
+              installed_on = if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') } else { '' }
+              installed_by = [string]$_.InstalledBy
+              description  = [string]$_.Description
+          }
+      })
+      [pscustomobject]@{
+          computer_name = $env:COMPUTERNAME
+          os            = $os.Caption
+          build         = '{0}.{1}' -f $cv.CurrentBuild, $cv.UBR
+          last_boot_utc = $os.LastBootUpTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          hotfixes      = $hotfixes
+      }
+    parameters:
+      Kbs: "{{ (patches_to_install + patches_already) | map(attribute='kb') | list }}"
+  register: _evidence_read
+
+- name: Build the evidence record
+  ansible.builtin.set_fact:
+    patch_evidence:
+      change_number: "{{ change_number }}"
+      result: "{{ 'SUCCESS, REBOOT PENDING' if (state_after.reboot_pending | bool) else 'SUCCESS' }}"
+      server: "{{ _evidence_read.output[0].computer_name }}"
+      inventory_host: "{{ inventory_hostname }}"
+      environment: "{{ patch_env }}"
+      platform: vsphere
+      os: "{{ _evidence_read.output[0].os }}"
+      build_before: "{{ state_before.build }}"
+      build_after: "{{ _evidence_read.output[0].build }}"
+      kbs_requested: "{{ win_patches | map(attribute='kb') | list }}"
+      kbs_installed_this_run: "{{ patch_results | default([]) | map(attribute='kb') | list }}"
+      kbs_already_installed: "{{ patches_already | map(attribute='kb') | list }}"
+      kbs_not_applicable: "{{ patches_not_applicable | default([]) | map(attribute='kb') | list }}"
+      patch_files: "{{ win_patches | map(attribute='file') | list }}"
+      patch_source: "{{ hostvars['localhost']['_patch_folder'] | default(win_patch_base_url) }}"
+      dism_verified: true
+      windows_hotfix_list: "{{ _evidence_read.output[0].hotfixes }}"
+      rebooted: "{{ rebooted | default(false) | bool }}"
+      last_boot_before_utc: "{{ state_before.last_boot_utc }}Z"
+      last_boot_after_utc: "{{ _evidence_read.output[0].last_boot_utc }}"
+      c_used_percent_before: "{{ state_before.c_used_percent }}"
+      storage_check_override: "{{ storage_check_override | bool }}"
+      snapshot: "{{ snapshot_name | default('none (nothing to install)') }}"
+      snapshot_kept_days: "{{ snapshot_retention_days | default(3) }}"
+      started_utc: "{{ _started }}"
+      finished_utc: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+      aap_job_id: "{{ awx_job_id | default(tower_job_id | default('manual')) }}"
+      aap_job_template: "{{ awx_job_template_name | default('') }}"
+      aap_workflow_job_id: "{{ awx_workflow_job_id | default('') }}"
+      launched_by: "{{ awx_user_name | default(tower_user_name | default('')) }}"
+      evidence_file: >-
+        {{ win_evidence_dir }}\{{ change_number }}_{{ inventory_hostname }}_{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}.json
+
+- name: Save the evidence file on the server
+  ansible.windows.win_powershell:
+    script: |
+      param([string]$Path, [string]$Json)
+      $ErrorActionPreference = 'Stop'
+      New-Item -ItemType Directory -Force -Path (Split-Path -Path $Path -Parent) | Out-Null
+      Set-Content -Path $Path -Value $Json -Encoding UTF8
+      $Ansible.Changed = $true
+    parameters:
+      Path: "{{ patch_evidence.evidence_file }}"
+      Json: "{{ patch_evidence | to_nice_json }}"
+
+- name: Write the change to the Windows Application event log
+  ansible.windows.win_powershell:
+    script: |
+      param([string]$Message)
+      $ErrorActionPreference = 'Stop'
+      if (-not [System.Diagnostics.EventLog]::SourceExists('AAP-Patching')) {
+          New-EventLog -LogName Application -Source 'AAP-Patching'
+      }
+      Write-EventLog -LogName Application -Source 'AAP-Patching' -EventId 1000 -EntryType Information -Message $Message
+      $Ansible.Changed = $true
+    parameters:
+      Message: >-
+        Change {{ change_number }}: patched by AAP job {{ patch_evidence.aap_job_id }}
+        ({{ patch_evidence.launched_by }}). Installed: {{ patch_evidence.kbs_installed_this_run | join(', ') or 'none' }}.
+        Already installed: {{ patch_evidence.kbs_already_installed | join(', ') or 'none' }}.
+        Build {{ patch_evidence.build_before }} -> {{ patch_evidence.build_after }}.
+        Snapshot {{ patch_evidence.snapshot }}. Evidence file {{ patch_evidence.evidence_file }}.
+  when: win_evidence_eventlog | bool
+
+- name: EVIDENCE
+  ansible.builtin.debug:
+    msg:
+      - "================ PATCH EVIDENCE ================"
+      - "Change number   : {{ patch_evidence.change_number }}"
+      - "Result          : {{ patch_evidence.result }}"
+      - "Server          : {{ patch_evidence.server }} ({{ patch_evidence.inventory_host }}, {{ patch_evidence.environment }})"
+      - "OS              : {{ patch_evidence.os }}"
+      - "Build           : {{ patch_evidence.build_before }} -> {{ patch_evidence.build_after }}"
+      - "Installed now   : {{ patch_evidence.kbs_installed_this_run | join(', ') or 'none' }}"
+      - "Already present : {{ patch_evidence.kbs_already_installed | join(', ') or 'none' }} (not reinstalled)"
+      - "Not applicable  : {{ patch_evidence.kbs_not_applicable | join(', ') or 'none' }}"
+      - "Patch source    : {{ patch_evidence.patch_source }}"
+      - "Windows hotfixes: {{ patch_evidence.windows_hotfix_list | map(attribute='kb') | zip(patch_evidence.windows_hotfix_list | map(attribute='installed_on')) | map('join', ' installed ') | join('; ') or 'see DISM check' }}"
+      - "DISM verified   : yes"
+      - "Rebooted        : {{ 'yes, last boot ' ~ patch_evidence.last_boot_after_utc if patch_evidence.rebooted | bool else 'no' }}"
+      - "Snapshot        : {{ patch_evidence.snapshot }} (kept {{ patch_evidence.snapshot_kept_days }} days)"
+      - "Started/finished: {{ patch_evidence.started_utc }} / {{ patch_evidence.finished_utc }}"
+      - "AAP job         : {{ patch_evidence.aap_job_id }} launched by {{ patch_evidence.launched_by }}"
+      - "Evidence file   : {{ patch_evidence.evidence_file }}"
+      - "Event log       : Application, source AAP-Patching, event ID 1000"
+      - "================================================"

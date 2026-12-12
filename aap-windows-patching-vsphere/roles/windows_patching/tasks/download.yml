@@ -1,0 +1,104 @@
+---
+- name: Create the patch folder
+  ansible.windows.win_file:
+    path: "{{ win_patch_dir }}"
+    state: directory
+
+- name: Look for patch files that are already downloaded
+  ansible.windows.win_stat:
+    path: "{{ win_patch_dir }}\\{{ item.file }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop: "{{ win_patches }}"
+  loop_control:
+    label: "{{ item.file }}"
+  register: _existing
+
+- name: Download the patch files
+  ansible.windows.win_get_url:
+    url: "{{ item.item.url }}"
+    dest: "{{ win_patch_dir }}\\{{ item.item.file }}"
+    checksum: "{{ item.item.sha256 if item.item.sha256 | length > 0 else omit }}"
+    checksum_algorithm: sha256
+    force: true
+    validate_certs: "{{ win_patch_validate_certs | bool }}"
+    url_timeout: "{{ win_patch_download_timeout }}"
+  loop: "{{ _existing.results }}"
+  loop_control:
+    label: "{{ item.item.file }}"
+  # Skip only when the file is already there and matches the sha256 you gave.
+  when: >-
+    not (item.stat.exists
+         and item.item.sha256 | length > 0
+         and (item.stat.checksum | default('') | lower) == item.item.sha256)
+
+- name: Read the sha256 of each downloaded file
+  ansible.windows.win_stat:
+    path: "{{ win_patch_dir }}\\{{ item.file }}"
+    get_checksum: true
+    checksum_algorithm: sha256
+  loop: "{{ win_patches }}"
+  loop_control:
+    label: "{{ item.file }}"
+  register: _downloaded
+
+- name: Check every file is present and matches its sha256
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.size > 0
+      - item.item.sha256 | length == 0 or (item.stat.checksum | lower) == item.item.sha256
+    fail_msg: "{{ item.item.file }} is missing or its sha256 does not match."
+    success_msg: "{{ item.item.kb }}: {{ (item.stat.size / 1048576) | round(1) }} MB, sha256 {{ item.stat.checksum | lower }}"
+  loop: "{{ _downloaded.results }}"
+  loop_control:
+    label: "{{ item.item.file }}"
+
+# win_hotfix in check mode asks DISM about each .msu WITHOUT installing it:
+#   changed=false -> already installed (never reinstalled)
+#   changed=true  -> will be installed
+#   "not applicable" error -> Windows refuses it (newer update already installed,
+#                             or a file for another Windows version): skipped, not a failure
+- name: Ask DISM which patches are installed, needed or not applicable
+  ansible.windows.win_hotfix:
+    source: "{{ win_patch_dir }}\\{{ item.file }}"
+    state: present
+  become: true
+  become_method: runas
+  become_user: SYSTEM
+  check_mode: true
+  loop: "{{ win_patches }}"
+  loop_control:
+    label: "{{ item.kb }}"
+  register: _hotfix_check
+  failed_when:
+    - _hotfix_check.failed | default(false)
+    - not ((_hotfix_check.msg | default('')) is search('(?i)not applicable|0x800f081e|CBS_E_NOT_APPLICABLE'))
+
+- name: Split the list into "to install", "already installed" and "not applicable"
+  ansible.builtin.set_fact:
+    patches_not_applicable: "{{ _na | map(attribute='item') | list }}"
+    patches_to_install: >-
+      {{ _hotfix_check.results | selectattr('changed')
+         | rejectattr('item.file', 'in', _na | map(attribute='item.file') | list) | map(attribute='item') | list }}
+    patches_already: >-
+      {{ _hotfix_check.results | rejectattr('changed')
+         | rejectattr('item.file', 'in', _na | map(attribute='item.file') | list) | map(attribute='item') | list }}
+  vars:
+    _na: "{{ _hotfix_check.results | selectattr('msg', 'defined') | selectattr('msg', 'search', '(?i)not applicable|0x800f081e|CBS_E_NOT_APPLICABLE') | list }}"
+
+- name: Show what will happen on this server
+  ansible.builtin.debug:
+    msg:
+      - "To install (in this order): {{ patches_to_install | map(attribute='kb') | join(' -> ') or 'nothing' }}"
+      - "Already installed (skipped, not reinstalled): {{ patches_already | map(attribute='kb') | join(', ') or 'none' }}"
+      - "Not applicable to this server (skipped): {{ patches_not_applicable | map(attribute='kb') | join(', ') or 'none' }}"
+
+- name: Check at least one selected patch applies to this server
+  ansible.builtin.assert:
+    that: (patches_to_install | length + patches_already | length) > 0
+    fail_msg: >-
+      None of the selected patches apply to this server ({{ patches_not_applicable | map(attribute='file') | join(', ') }}).
+      Wrong Windows version, or a newer update is already installed. Select the right file.
+    quiet: true
+  when: (patch_mode | default('patch')) == 'patch'

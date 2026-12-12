@@ -1,0 +1,85 @@
+---
+# ---------------------------------------------------------------------------
+# Run mode
+#   precheck : validate the servers (and download/check patch files if given). No changes.
+#   patch    : pre-check, then per batch: snapshot -> install -> reboot -> validate
+# ---------------------------------------------------------------------------
+patch_mode: patch
+allow_prod: false                  # set to true only by the PROD workflow
+
+# Change number (required to patch). Shown in the job output, the snapshot
+# description, the evidence file on each server and the Windows event log.
+change_number: ""
+change_number_pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{2,39}$'   # 3-40 characters, e.g. CHG0012345
+
+# ---------------------------------------------------------------------------
+# Patch server and selection
+#   win_patch_base_url      folder with the .msu files and SHA256SUMS.txt (set on the AAP job template)
+#   win_patch_checksum_file "<sha256>  <file>.msu" per line (sha256sum format)
+#   win_patch_select        ALL, or KB numbers / file names separated by commas (survey text)
+# Install order is by KB number, oldest first (checkpoint updates before the latest update).
+# ---------------------------------------------------------------------------
+win_patch_base_url: ""
+win_patch_checksum_file: SHA256SUMS.txt
+win_patch_select: ""
+win_patch_dir: 'C:\AAP\patches'
+win_patch_validate_certs: true
+win_patch_download_timeout: 120    # seconds to wait for the web server to respond
+win_install_timeout: 7200          # seconds one .msu may take to install
+win_cleanup_patch_files: true      # delete the downloaded .msu files after a successful run
+
+# Evidence: one JSON file per server and run, kept on the server.
+win_evidence_dir: 'C:\ProgramData\AAP\patch-evidence'
+win_evidence_eventlog: true        # also write an entry to the Windows Application log (source AAP-Patching)
+
+# ---------------------------------------------------------------------------
+# Pre-check
+# ---------------------------------------------------------------------------
+win_min_free_gb: 15                # free space needed on C: (the install needs it; always enforced)
+win_c_max_used_percent: 80         # fail if C: is more than this % used
+# true = storage checks (C: % used, VMware datastore % used) only warn. Set by the workflow's
+# "continue without storage checks" approval, never by default.
+storage_check_override: false
+win_reboot_if_pending_before: true # reboot first if a reboot is already pending; false = fail
+win_required_services:
+  - WinRM
+win_platform_services: []          # VMware Tools, set in playbooks/group_vars/windows.yml
+
+# ---------------------------------------------------------------------------
+# Reboot
+# ---------------------------------------------------------------------------
+win_allow_reboot: true             # false = install only; validation then accepts a pending reboot
+win_reboot_between_patches: false  # true = reboot after each .msu that asks for it
+win_reboot_timeout: 3600
+win_post_reboot_delay: 60
+
+# ---------------------------------------------------------------------------
+# Post-patch validation
+# ---------------------------------------------------------------------------
+# Every Automatic service that was running before patching must be running again.
+win_validate_service_baseline: true
+win_service_settle_retries: 10
+win_service_settle_delay: 30
+# Services that start and stop on their own (trigger start). Add your own after a SIT run.
+win_service_baseline_exclude:
+  - BITS
+  - CDPSvc
+  - DoSvc
+  - edgeupdate
+  - gupdate
+  - MapsBroker
+  - RemoteRegistry
+  - ShellHWDetection
+  - sppsvc
+  - TrustedInstaller
+  - UsoSvc
+  - WaaSMedicSvc
+  - wuauserv
+# Application checks run on the server itself after patching (empty = skip).
+# win_health_urls:
+#   - url: http://localhost/health
+#     status: 200
+win_health_urls: []
+# win_health_ports: [443, 1433]
+win_health_ports: []
+win_health_timeout: 300

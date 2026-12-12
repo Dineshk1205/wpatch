@@ -1,0 +1,141 @@
+---
+# Pre-check: proves the server is onboarded, reachable, healthy and ready.
+# Makes no changes, except: download the patch files, and (if allowed) reboot a
+# server that already had a reboot pending before patching.
+
+- name: Check the server is onboarded to exactly one patch group
+  ansible.builtin.assert:
+    that:
+      - (group_names | intersect(['windows_sit', 'windows_uat', 'windows_prod']) | length) == 1
+    fail_msg: >-
+      {{ inventory_hostname }} must be in exactly one of windows_sit / windows_uat / windows_prod.
+      Groups now: {{ group_names }}. Onboard it with the
+      "Windows | Onboard server" job.
+    quiet: true
+
+- name: Block PROD servers outside the PROD workflow
+  ansible.builtin.assert:
+    that:
+      - patch_env != 'PROD' or (allow_prod | bool) or (patch_mode | default('patch')) == 'precheck'
+    fail_msg: >-
+      {{ inventory_hostname }} is a PROD server. PROD is patched only through the
+      "Windows Patching | PROD" workflow (it has an approval step and sets allow_prod=true).
+    quiet: true
+
+- name: Check the VM's datastores are not more than 80% used
+  ansible.builtin.include_role:
+    name: vsphere_snapshot
+    tasks_from: datastore_check.yml
+
+- name: Check the connection
+  ansible.windows.win_ping:
+
+- name: Read the server state
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', 'host_state.ps1') }}"
+    parameters:
+      RequiredServices: "{{ win_required_services + win_platform_services }}"
+  register: _state
+  changed_when: false
+
+- name: Keep the state for later
+  ansible.builtin.set_fact:
+    state_before: "{{ _state.output[0] }}"
+
+- name: "Show C: usage"
+  ansible.builtin.debug:
+    msg: >-
+      C: is {{ state_before.c_used_percent }}% used ({{ state_before.c_free_gb }} GB free of
+      {{ state_before.c_size_gb }} GB). Limit {{ win_c_max_used_percent }}%, minimum free {{ win_min_free_gb }} GB.
+
+- name: "Check it is Windows and C: has enough free space"
+  ansible.builtin.assert:
+    that:
+      - "'Windows' in state_before.caption"
+      - (state_before.c_free_gb | float) >= (win_min_free_gb | float)
+    fail_msg: >-
+      C: has only {{ state_before.c_free_gb }} GB free; the patch install needs at least {{ win_min_free_gb }} GB.
+      Please clean up storage on C: and retry.
+    quiet: true
+
+- name: "Fail if C: is more than {{ win_c_max_used_percent }}% used"
+  ansible.builtin.assert:
+    that:
+      - (state_before.c_used_percent | float) <= (win_c_max_used_percent | float) or (storage_check_override | bool)
+    fail_msg: >-
+      C: is {{ state_before.c_used_percent }}% used ({{ state_before.c_free_gb }} GB free of {{ state_before.c_size_gb }} GB),
+      more than {{ win_c_max_used_percent }}%. Please clean up storage and retry,
+      or run again with storage_check_override=true to continue.
+    quiet: true
+
+- name: "Warn: C: is over the limit but the storage checks were overridden"
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: C: is {{ state_before.c_used_percent }}% used (limit {{ win_c_max_used_percent }}%).
+      Continuing because the storage checks were overridden by approval.
+  when: (state_before.c_used_percent | float) > (win_c_max_used_percent | float)
+
+- name: Handle a reboot that was already pending before patching
+  when:
+    - (patch_mode | default('patch')) == 'patch'
+    - state_before.reboot_pending | bool
+  block:
+    - name: Stop if a pending reboot is not allowed to be cleared automatically
+      ansible.builtin.assert:
+        that: win_reboot_if_pending_before | bool
+        fail_msg: >-
+          A reboot was already pending before patching (CBS={{ state_before.reboot_pending_cbs }},
+          WindowsUpdate={{ state_before.reboot_pending_wu }}). Find out why, reboot the server
+          in a window, then run again.
+        quiet: true
+
+    - name: Reboot to clear the reboot that was already pending
+      ansible.windows.win_reboot:
+        msg: "Reboot by AAP before patching (a reboot was already pending)"
+        reboot_timeout: "{{ win_reboot_timeout }}"
+        post_reboot_delay: "{{ win_post_reboot_delay }}"
+
+    - name: Read the server state again after the reboot
+      ansible.windows.win_powershell:
+        script: "{{ lookup('ansible.builtin.file', 'host_state.ps1') }}"
+        parameters:
+          RequiredServices: "{{ win_required_services + win_platform_services }}"
+      register: _state
+      changed_when: false
+
+    - name: Keep the new state
+      ansible.builtin.set_fact:
+        state_before: "{{ _state.output[0] }}"
+
+- name: Check no reboot is pending and required services are running
+  ansible.builtin.assert:
+    that:
+      - (patch_mode | default('patch')) == 'precheck' or not (state_before.reboot_pending | bool)
+      - (state_before.required_services | dict2items | rejectattr('value', 'equalto', 'Running') | list | length) == 0
+    fail_msg: >-
+      reboot pending={{ state_before.reboot_pending }},
+      services not running={{ state_before.required_services | dict2items | rejectattr('value', 'equalto', 'Running') | items2dict }}
+    quiet: true
+
+- name: Download and check the patch files
+  ansible.builtin.include_tasks: download.yml
+  when: win_patches | length > 0
+
+- name: Record the pre-check result
+  ansible.builtin.set_fact:
+    patch_report:
+      change_number: "{{ change_number | default('') }}"
+      host: "{{ inventory_hostname }}"
+      env: "{{ patch_env }}"
+      platform: vsphere
+      os: "{{ state_before.caption }}"
+      build_before: "{{ state_before.build }}"
+      reboot_pending: "{{ state_before.reboot_pending }}"
+      c_free_gb: "{{ state_before.c_free_gb }}"
+      c_used_percent: "{{ state_before.c_used_percent }}"
+      storage_check_override: "{{ storage_check_override | bool }}"
+      datastores: "{{ vmware_datastore_usage | default([]) }}"
+      to_install: "{{ patches_to_install | default([]) | map(attribute='kb') | list }}"
+      already_installed: "{{ patches_already | default([]) | map(attribute='kb') | list }}"
+      not_applicable: "{{ patches_not_applicable | default([]) | map(attribute='kb') | list }}"
+      result: READY
