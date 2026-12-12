@@ -18,7 +18,7 @@
 
 - name: Build the patch list address
   ansible.builtin.set_fact:
-    _patch_folder: "{{ win_patch_base_url | regex_replace('/*$', '/') }}"
+    _patch_folder: "{{ win_patch_base_url | regex_replace('/+$', '') }}/"
     patch_catalog: []
 
 - name: Read the file list of the patch folder (web server directory listing)
