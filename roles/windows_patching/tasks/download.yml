@@ -37,51 +37,14 @@
   loop_control:
     label: "{{ item.item.file }}"
 
-# win_hotfix in check mode asks DISM about each .msu WITHOUT installing it:
-#   changed=false -> already installed (never reinstalled)
-#   changed=true  -> will be installed
-#   "not applicable" error -> Windows refuses it (newer update already installed,
-#                             or a file for another Windows version): skipped, not a failure
-- name: Ask DISM which patches are installed, needed or not applicable
-  ansible.windows.win_hotfix:
-    source: "{{ win_patch_dir }}\\{{ item.file }}"
-    state: present
-  become: true
-  become_method: runas
-  become_user: SYSTEM
-  check_mode: true
-  loop: "{{ win_patches }}"
-  loop_control:
-    label: "{{ item.kb }}"
-  register: _hotfix_check
-  failed_when:
-    - _hotfix_check.failed | default(false)
-    - not ((_hotfix_check.msg | default('')) is search('(?i)not applicable|0x800f081e|CBS_E_NOT_APPLICABLE'))
-
-- name: Split the list into "to install", "already installed" and "not applicable"
+# No "is it needed" check: the patches are the ones the security team asked for.
+# All selected files are installed in KB order; DISM itself skips work that is already done.
+- name: Set the install list
   ansible.builtin.set_fact:
-    patches_not_applicable: "{{ _na | map(attribute='item') | list }}"
-    patches_to_install: >-
-      {{ _hotfix_check.results | selectattr('changed')
-         | rejectattr('item.file', 'in', _na | map(attribute='item.file') | list) | map(attribute='item') | list }}
-    patches_already: >-
-      {{ _hotfix_check.results | rejectattr('changed')
-         | rejectattr('item.file', 'in', _na | map(attribute='item.file') | list) | map(attribute='item') | list }}
-  vars:
-    _na: "{{ _hotfix_check.results | selectattr('msg', 'defined') | selectattr('msg', 'search', '(?i)not applicable|0x800f081e|CBS_E_NOT_APPLICABLE') | list }}"
+    patches_to_install: "{{ win_patches }}"
+    patches_already: []
+    patches_not_applicable: []
 
-- name: Show what will happen on this server
+- name: Show what will be installed on this server
   ansible.builtin.debug:
-    msg:
-      - "To install (in this order): {{ patches_to_install | map(attribute='kb') | join(' -> ') or 'nothing' }}"
-      - "Already installed (skipped, not reinstalled): {{ patches_already | map(attribute='kb') | join(', ') or 'none' }}"
-      - "Not applicable to this server (skipped): {{ patches_not_applicable | map(attribute='kb') | join(', ') or 'none' }}"
-
-- name: Check at least one selected patch applies to this server
-  ansible.builtin.assert:
-    that: (patches_to_install | length + patches_already | length) > 0
-    fail_msg: >-
-      None of the selected patches apply to this server ({{ patches_not_applicable | map(attribute='file') | join(', ') }}).
-      Wrong Windows version, or a newer update is already installed. Select the right file.
-    quiet: true
-  when: (patch_mode | default('patch')) == 'patch'
+    msg: "To install (in this order): {{ patches_to_install | map(attribute='kb') | join(' -> ') }}"
