@@ -1,12 +1,12 @@
 ---
 # Reads the patch list from the HTTP server and picks the files to install.
-# Runs on localhost (the execution environment).
+# Runs once per job on the execution environment (run_once + delegate_to: localhost).
 #
 # On the HTTP server, in the patch folder (win_patch_base_url):
-#   *.msu             the patch files
-#   SHA256SUMS.txt    one line per file:  <sha256>  <file name>   (sha256sum output format)
+#   *.msu  the patch files, nothing else needed. The job reads the folder's directory listing
+#          (Apache/nginx/IIS directory browsing) on every run, so new files are picked up automatically.
 #
-# win_patch_select (survey, multi-select): file names to install, or ALL.
+# win_patch_select (survey): ALL, or KB numbers / file names separated by commas.
 # Install order: by KB number, oldest first, so checkpoint updates go before the latest update.
 
 - name: Check the patch server address
@@ -19,34 +19,31 @@
 - name: Build the patch list address
   ansible.builtin.set_fact:
     _patch_folder: "{{ win_patch_base_url | regex_replace('/*$', '/') }}"
+    patch_catalog: []
 
-- name: Download the patch list ({{ win_patch_checksum_file }}) from the patch server
+- name: Read the file list of the patch folder (web server directory listing)
   ansible.builtin.uri:
-    url: "{{ _patch_folder }}{{ win_patch_checksum_file }}"
+    url: "{{ _patch_folder }}"
     return_content: true
     validate_certs: "{{ win_patch_validate_certs | bool }}"
     timeout: 30
-  register: _sums
+  register: _listing
 
-- name: Start with an empty catalog
+- name: Find the .msu files in the listing
   ansible.builtin.set_fact:
-    patch_catalog: []
+    _msu_files: "{{ _listing.content | regex_findall('href=\"(?:[^\"]*/)?([^\"/?#]+[.]msu)\"', ignorecase=true) | unique }}"
 
-# Accepts "hash  file.msu" and "hash *file.msu" (both sha256sum styles). Other lines are ignored.
-- name: Read the patch list
+- name: Build the catalog
   ansible.builtin.set_fact:
-    patch_catalog: "{{ patch_catalog + [_entry] }}"
-  loop: "{{ _sums.content.splitlines() | map('trim') | select('match', '(?i)^[0-9a-f]{64} +[*]?[^ ].*[.]msu$') | list }}"
+    patch_catalog: "{{ patch_catalog | default([]) + [_entry] }}"
+  loop: "{{ _msu_files }}"
   loop_control:
-    label: "{{ _file }}"
+    label: "{{ item }}"
   vars:
-    _parts: "{{ item.split(None, 1) }}"
-    _file: "{{ _parts[1] | regex_replace('^[*]', '') | trim }}"
-    _kb: "{{ (_file | regex_search('(?i)kb[0-9]+') | default('', true)) | upper }}"
+    _kb: "{{ (item | regex_search('(?i)kb[0-9]+') | default('', true)) | upper }}"
     _entry:
-      file: "{{ _file }}"
-      url: "{{ _patch_folder }}{{ _file | urlencode }}"
-      sha256: "{{ _parts[0] | lower }}"
+      file: "{{ item }}"
+      url: "{{ _patch_folder }}{{ item }}"
       kb: "{{ _kb }}"
       kb_num: "{{ _kb | regex_replace('^KB', '') | int if _kb | length > 0 else 0 }}"
 
@@ -61,8 +58,8 @@
       - patch_catalog | length > 0
       - (patch_catalog | map(attribute='file') | map('lower') | unique | list | length) == (patch_catalog | length)
     fail_msg: >-
-      {{ _patch_folder }}{{ win_patch_checksum_file }} has no usable .msu lines, or a file is listed twice.
-      Each line must be "<sha256>  <file>.msu" and the file name must contain the KB number.
+      No .msu file with a KB number in its name was found at {{ _patch_folder }}.
+      Copy the .msu files there and make sure directory listing is on (open the address in a browser: you should see the files).
     quiet: true
 
 - name: Warn about files without a KB number in the name (ignored)
