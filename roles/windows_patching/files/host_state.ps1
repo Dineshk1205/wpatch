@@ -36,7 +36,13 @@ foreach ($name in $RequiredServices) {
     reboot_pending_wu     = $wuPending
     file_rename_pending   = $fileRename
     hotfixes              = @(Get-HotFix | Select-Object -ExpandProperty HotFixID)
+    # Per-user services (e.g. CDPUserSvc_1a2b3c) run only while someone is logged on and get a new
+    # name after every logon, so they are left out (service Type flag 0x40 / 0x80 in the registry).
     running_auto_services = @(Get-CimInstance -ClassName Win32_Service -Filter "StartMode='Auto' AND State='Running'" |
+                              Where-Object {
+                                  $type = (Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($_.Name)" -Name Type -ErrorAction SilentlyContinue).Type
+                                  -not ([int]$type -band 0xC0)
+                              } |
                               Select-Object -ExpandProperty Name)
     required_services     = $services
 }
