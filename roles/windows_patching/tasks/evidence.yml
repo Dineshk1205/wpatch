@@ -109,7 +109,7 @@
       - "Already present : {{ patch_evidence.kbs_already_installed | join(', ') or 'none' }} (not reinstalled)"
       - "Not applicable  : {{ patch_evidence.kbs_not_applicable | join(', ') or 'none' }}"
       - "Patch source    : {{ patch_evidence.patch_source }}"
-      - "DISM result     : {{ patch_evidence.dism_results | join('; ') or 'none' }} (0 = installed, 3010 = installed + reboot)"
+      - "Install result  : {{ patch_evidence.dism_results | join('; ') or 'none' }} (0 = installed, 3010 = installed + reboot, 1638 = .msi already installed)"
       - "Windows hotfixes: {{ patch_evidence.windows_hotfix_list | join('; ') or 'not listed by Get-HotFix' }}"
       - "Rebooted        : {{ 'yes, last boot ' ~ patch_evidence.last_boot_after_utc if patch_evidence.rebooted | bool else 'no' }}"
       - "Snapshot        : {{ patch_evidence.snapshot }} (kept {{ patch_evidence.snapshot_kept_days }} days)"
