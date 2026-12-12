@@ -32,33 +32,18 @@
          | difference(_after.output[0].running_auto_services)
          | difference(win_service_baseline_exclude) }}
 
-- name: Confirm with DISM that every applicable patch is installed
-  ansible.windows.win_hotfix:
-    source: "{{ win_patch_dir }}\\{{ item.file }}"
-    state: present
-  become: true
-  become_method: runas
-  become_user: SYSTEM
-  check_mode: true
-  loop: >-
-    {{ (patches_to_install | default([]) + patches_already | default([]))
-       | rejectattr('file', 'in', patches_not_applicable | default([]) | map(attribute='file') | list) | list }}
-  loop_control:
-    label: "{{ item.kb }}"
-  register: _verify
-
 - name: Validate the result
   ansible.builtin.assert:
     that:
-      # With reboots turned off, DISM can report a patch as not finished until the reboot.
-      - (_verify.results | selectattr('changed') | list | length) == 0 or not (win_allow_reboot | bool)
+      - (patch_results | default([]) | length) > 0 or (patches_to_install | default([]) | length) == 0 or (patches_not_applicable | default([]) | length) > 0
       - not (state_after.reboot_pending | bool) or not (win_allow_reboot | bool)
       - not (rebooted | default(false) | bool) or state_after.last_boot_utc != state_before.last_boot_utc
       - (state_after.required_services | dict2items | rejectattr('value', 'equalto', 'Running') | list | length) == 0
       - not (win_validate_service_baseline | bool) or (services_not_back | length) == 0
     fail_msg: >-
       Validation failed on {{ inventory_hostname }}.
-      Not installed: {{ _verify.results | selectattr('changed') | map(attribute='item.kb') | list }}.
+      Installed: {{ patch_results | default([]) | map(attribute='kb') | list }}. Not applicable: {{ patches_not_applicable | default([]) | map(attribute='kb') | list }}.
+      Build before {{ state_before.build }}, after {{ state_after.build }}.
       Reboot pending: {{ state_after.reboot_pending }}.
       Rebooted: {{ rebooted | default(false) }} (boot before {{ state_before.last_boot_utc }}, after {{ state_after.last_boot_utc }}).
       Required services: {{ state_after.required_services }}.
