@@ -1,34 +1,52 @@
 ---
-# Installs one .msu with DISM, the method Microsoft documents for Windows Server 2025 /
-# Windows 11 24H2 updates (and earlier versions):
-#   DISM /Online /Add-Package /PackagePath:<file>.msu
-# Files are installed one at a time, oldest KB first (checkpoint update before the latest update).
-# DISM exit codes: 0 = installed, 3010 = installed, reboot needed,
-#                  0x800f081e = not applicable to this server (reported, not a failure). Anything else fails.
+# Installs one file, in the order chosen by catalog.yml:
+#   .msu / .cab : DISM /Online /Add-Package /PackagePath:<file>   (Microsoft's documented method,
+#                 also for Windows Server 2025 / Windows 11 24H2 checkpoint updates)
+#   .msi        : msiexec /i <file> /qn /norestart                (silent; log next to the evidence)
+# Exit codes:
+#   0          installed
+#   3010       installed, reboot needed      (1641 for .msi is treated the same)
+#   0x800F081E .msu/.cab not applicable to this server -> reported, not a failure
+#   1638       .msi: this or a newer version is already installed -> reported, not a failure
+#   anything else fails the server (snapshot kept for rollback).
 - name: "Install {{ patch.kb }} ({{ patch.file }})"
   ansible.windows.win_powershell:
     script: |
-      param([string]$Path)
-      $out = & "$env:SystemRoot\System32\dism.exe" /Online /Add-Package "/PackagePath:$Path" /Quiet /NoRestart /English 2>&1 | Out-String
-      $code = $LASTEXITCODE
-      $hex = '0x{0:X8}' -f $code
+      param([string]$Path, [string]$Type, [string]$LogDir)
+      if ($Type -eq 'msi') {
+          New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+          $log = Join-Path $LogDir ((Split-Path -Path $Path -Leaf) + '.install.log')
+          # Start-Process -Wait: msiexec returns at once when called directly, so wait for the real exit code.
+          $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
+                 -ArgumentList @('/i', "`"$Path`"", '/qn', '/norestart', '/l*v', "`"$log`"") `
+                 -Wait -PassThru -WindowStyle Hidden
+          $code = $p.ExitCode
+          $out = "msiexec exit code $code. Log: $log"
+      } else {
+          $out = & "$env:SystemRoot\System32\dism.exe" /Online /Add-Package "/PackagePath:$Path" /Quiet /NoRestart /English 2>&1 | Out-String
+          $code = $LASTEXITCODE
+      }
       $status = switch ($code) {
           0           { 'installed' }
           3010        { 'installed, reboot needed' }
-          -2146498530 { 'not applicable' }        # 0x800F081E
+          1641        { 'installed, reboot needed' }
+          1638        { 'already installed' }       # .msi: same or newer version present
+          -2146498530 { 'not applicable' }          # 0x800F081E
           default     { 'failed' }
       }
-      $Ansible.Changed = ($code -eq 0 -or $code -eq 3010)
+      $Ansible.Changed = ($status -like 'installed*')
       if ($status -eq 'failed') { $Ansible.Failed = $true }
       [pscustomobject]@{
           exit_code       = $code
-          exit_code_hex   = $hex
+          exit_code_hex   = ('0x{0:X8}' -f $code)
           status          = $status
-          reboot_required = ($code -eq 3010)
-          dism_output     = ($out.Trim() -split "`r?`n" | Select-Object -Last 15) -join "`n"
+          reboot_required = ($code -eq 3010 -or $code -eq 1641)
+          output          = ($out.Trim() -split "`r?`n" | Select-Object -Last 15) -join "`n"
       }
     parameters:
       Path: "{{ win_patch_dir }}\\{{ patch.file }}"
+      Type: "{{ patch.type | default('msu') }}"
+      LogDir: "{{ win_evidence_dir }}\\install-logs"
   become: true
   become_method: runas
   become_user: SYSTEM
@@ -36,9 +54,9 @@
   poll: 30
   register: _dism
 
-- name: "Show the DISM result for {{ patch.kb }}"
+- name: "Show the install result for {{ patch.kb }}"
   ansible.builtin.debug:
-    msg: "{{ patch.kb }}: {{ _dism.output[0].status }} (DISM exit {{ _dism.output[0].exit_code }} / {{ _dism.output[0].exit_code_hex }})"
+    msg: "{{ patch.kb }}: {{ _dism.output[0].status }} (exit {{ _dism.output[0].exit_code }} / {{ _dism.output[0].exit_code_hex }})"
 
 - name: "Record {{ patch.kb }} as not applicable"
   ansible.builtin.set_fact:
@@ -51,7 +69,7 @@
       {{ patch_results + [{
            'kb': patch.kb,
            'file': patch.file,
-           'changed': true,
+           'changed': _dism.output[0].status is match('installed'),
            'reboot_required': _dism.output[0].reboot_required | bool,
            'dism_exit_code': _dism.output[0].exit_code
          }] }}
