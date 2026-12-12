@@ -2,7 +2,7 @@
 # Installs one file, in the order chosen by catalog.yml:
 #   .msu / .cab : DISM /Online /Add-Package /PackagePath:<file>   (Microsoft's documented method,
 #                 also for Windows Server 2025 / Windows 11 24H2 checkpoint updates)
-#   .msi        : msiexec /i <file> /qn /norestart                (silent; log next to the evidence)
+#   .msi        : msiexec /i <file> ALLUSERS=1 /qn /norestart     (silent, for all users; log next to the evidence)
 # Exit codes:
 #   0          installed
 #   3010       installed, reboot needed      (1641 for .msi is treated the same)
@@ -18,7 +18,7 @@
           $log = Join-Path $LogDir ((Split-Path -Path $Path -Leaf) + '.install.log')
           # Start-Process -Wait: msiexec returns at once when called directly, so wait for the real exit code.
           $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" `
-                 -ArgumentList @('/i', "`"$Path`"", '/qn', '/norestart', '/l*v', "`"$log`"") `
+                 -ArgumentList @('/i', "`"$Path`"", 'ALLUSERS=1', '/qn', '/norestart', '/l*v', "`"$log`"") `
                  -Wait -PassThru -WindowStyle Hidden
           $code = $p.ExitCode
           $out = "msiexec exit code $code. Log: $log"
