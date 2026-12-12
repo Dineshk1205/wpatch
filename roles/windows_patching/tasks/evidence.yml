@@ -29,7 +29,7 @@
           hotfixes      = $hotfixes
       }
     parameters:
-      Kbs: "{{ (patches_to_install + patches_already) | map(attribute='kb') | list }}"
+      Kbs: "{{ (patches_to_install | default([]) + patches_already | default([])) | map(attribute='kb') | list }}"
   register: _evidence_read
 
 - name: Build the evidence record
@@ -46,7 +46,7 @@
       build_after: "{{ _evidence_read.output[0].build }}"
       kbs_requested: "{{ win_patches | map(attribute='kb') | list }}"
       kbs_installed_this_run: "{{ patch_results | default([]) | map(attribute='kb') | list }}"
-      kbs_already_installed: "{{ patches_already | map(attribute='kb') | list }}"
+      kbs_already_installed: "{{ patches_already | default([]) | map(attribute='kb') | list }}"
       kbs_not_applicable: "{{ patches_not_applicable | default([]) | map(attribute='kb') | list }}"
       patch_files: "{{ win_patches | map(attribute='file') | list }}"
       patch_source: "{{ hostvars['localhost']['_patch_folder'] | default(win_patch_base_url) }}"

@@ -41,7 +41,7 @@
   become_user: SYSTEM
   check_mode: true
   loop: >-
-    {{ (patches_to_install + patches_already)
+    {{ (patches_to_install | default([]) + patches_already | default([]))
        | rejectattr('file', 'in', patches_not_applicable | default([]) | map(attribute='file') | list) | list }}
   loop_control:
     label: "{{ item.kb }}"

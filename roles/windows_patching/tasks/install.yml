@@ -6,7 +6,7 @@
 
 - name: Install the patches one at a time, in order
   ansible.builtin.include_tasks: install_one.yml
-  loop: "{{ patches_to_install }}"
+  loop: "{{ patches_to_install | default([]) }}"
   loop_control:
     loop_var: patch
     label: "{{ patch.kb }}"
