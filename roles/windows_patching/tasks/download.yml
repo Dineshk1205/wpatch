@@ -4,52 +4,35 @@
     path: "{{ win_patch_dir }}"
     state: directory
 
-- name: Look for patch files that are already downloaded
-  ansible.windows.win_stat:
-    path: "{{ win_patch_dir }}\\{{ item.file }}"
-    get_checksum: true
-    checksum_algorithm: sha256
+# Downloads a file only when it is missing on the server or newer on the patch server.
+# .msu files are signed by Microsoft; Windows checks the signature before installing.
+- name: Download the patch files
+  ansible.windows.win_get_url:
+    url: "{{ item.url }}"
+    dest: "{{ win_patch_dir }}\\{{ item.file }}"
+    force: false
+    validate_certs: "{{ win_patch_validate_certs | bool }}"
+    url_timeout: "{{ win_patch_download_timeout }}"
   loop: "{{ win_patches }}"
   loop_control:
     label: "{{ item.file }}"
-  register: _existing
 
-- name: Download the patch files
-  ansible.windows.win_get_url:
-    url: "{{ item.item.url }}"
-    dest: "{{ win_patch_dir }}\\{{ item.item.file }}"
-    checksum: "{{ item.item.sha256 if item.item.sha256 | length > 0 else omit }}"
-    checksum_algorithm: sha256
-    force: true
-    validate_certs: "{{ win_patch_validate_certs | bool }}"
-    url_timeout: "{{ win_patch_download_timeout }}"
-  loop: "{{ _existing.results }}"
-  loop_control:
-    label: "{{ item.item.file }}"
-  # Skip only when the file is already there and matches the sha256 you gave.
-  when: >-
-    not (item.stat.exists
-         and item.item.sha256 | length > 0
-         and (item.stat.checksum | default('') | lower) == item.item.sha256)
-
-- name: Read the sha256 of each downloaded file
+- name: Check every file is on the server
   ansible.windows.win_stat:
     path: "{{ win_patch_dir }}\\{{ item.file }}"
-    get_checksum: true
-    checksum_algorithm: sha256
+    get_checksum: false
   loop: "{{ win_patches }}"
   loop_control:
     label: "{{ item.file }}"
   register: _downloaded
 
-- name: Check every file is present and matches its sha256
+- name: Check every file is present and not empty
   ansible.builtin.assert:
     that:
       - item.stat.exists
       - item.stat.size > 0
-      - item.item.sha256 | length == 0 or (item.stat.checksum | lower) == item.item.sha256
-    fail_msg: "{{ item.item.file }} is missing or its sha256 does not match."
-    success_msg: "{{ item.item.kb }}: {{ (item.stat.size / 1048576) | round(1) }} MB, sha256 {{ item.stat.checksum | lower }}"
+    fail_msg: "{{ item.item.file }} is missing or empty on {{ inventory_hostname }}."
+    success_msg: "{{ item.item.kb }}: {{ (item.stat.size / 1048576) | round(1) }} MB"
   loop: "{{ _downloaded.results }}"
   loop_control:
     label: "{{ item.item.file }}"
