@@ -1,6 +1,11 @@
 ---
 # Takes a disk-only snapshot (no memory) of the VM right before patching.
 # Runs on the execution environment and calls vCenter. Never logs in to Windows.
+#
+# One snapshot per change per VM: the name holds the change number
+# (aap-prepatch-<change>-<UTC time>). When a run for the same change is started again
+# (for example after a failure), the existing snapshot is reused, because it was taken
+# before any work of that change started. A new change number gets a new snapshot.
 
 - name: Remove this VM's expired pre-patch snapshots first
   ansible.builtin.include_tasks: cleanup.yml
@@ -10,7 +15,8 @@
 
 - name: Name the snapshot
   ansible.builtin.set_fact:
-    snapshot_name: "{{ snapshot_name_prefix }}-{{ now(utc=true).strftime('%Y%m%d-%H%M%S') }}"
+    _snap_change_prefix: "{{ snapshot_name_prefix }}-{{ change_number | default('nochange', true) | trim }}-"
+    snapshot_name: "{{ snapshot_name_prefix }}-{{ change_number | default('nochange', true) | trim }}-{{ now(utc=true).strftime('%Y%m%d-%H%M%S') }}"
     snapshot_description: >-
       Change {{ change_number | default('n/a', true) }}. Pre-patch snapshot by AAP job
       {{ awx_job_id | default(tower_job_id | default('manual')) }}.
@@ -39,7 +45,26 @@
           Long snapshot chains slow the VM down. Ask the owner to remove them.
       when: (_snaps_before.snapshots | rejectattr('name', 'match', '^' ~ snapshot_name_prefix ~ '-') | list | length) > 0
 
+    - name: Look for a snapshot already taken for this change
+      ansible.builtin.set_fact:
+        _snap_existing: >-
+          {{ _snaps_before.snapshots | selectattr('name', 'match', '^' ~ (_snap_change_prefix | regex_escape))
+             | sort(attribute='creation_time') | list }}
+
+    - name: Reuse the snapshot from the earlier run of this change
+      ansible.builtin.set_fact:
+        snapshot_name: "{{ _snap_existing[0].name }}"
+      when: _snap_existing | length > 0
+
+    - name: Show the reused snapshot
+      ansible.builtin.debug:
+        msg: >-
+          {{ vmware_vm_name }} already has {{ snapshot_name }} for change {{ change_number }}
+          (taken {{ _snap_existing[0].creation_time }}, before this change started). Reusing it, no new snapshot.
+      when: _snap_existing | length > 0
+
     - name: Create the snapshot without memory
+      when: _snap_existing | length == 0
       vmware.vmware.vm_snapshot:
         uuid: "{{ vmware_instance_uuid }}"
         use_instance_uuid: true
@@ -65,5 +90,5 @@
           - (_snap_check.snapshots | length) == 1
         fail_msg: "Snapshot {{ snapshot_name }} was not found on {{ vmware_vm_name }} after creating it."
         success_msg: >-
-          Snapshot {{ snapshot_name }} created on {{ vmware_vm_name }}
+          Snapshot {{ snapshot_name }} {{ 'reused' if (_snap_existing | length > 0) else 'created' }} on {{ vmware_vm_name }}
           (quiesced={{ _snap_check.snapshots[0].quiesced }}, memory=false).
