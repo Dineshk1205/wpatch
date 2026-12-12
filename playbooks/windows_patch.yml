@@ -205,16 +205,37 @@
               {{ _reports | selectattr('result', 'equalto', 'READY') | list | length }} ready,
               {{ _reports | selectattr('result', 'in', ['FAILED', 'NOT READY']) | list | length }} failed.
 
-        - name: Show each server
+        - name: Status table
+          vars:
+            _row: "%-14s %-6s %-23s %-25s %-15s %-8s %-24s %-4s %-20s %-20s %-12s"
+            _table: |-
+              {{ _row | format('SERVER', 'GROUP', 'RESULT', 'OS BUILD', 'C: USED/FREE', 'REBOOT', 'DATASTORE (USED)', 'NEW', 'INSTALLED', 'ALREADY', 'NOT APPLIC.') }}
+              {{ '-' * 180 }}
+              {% for r in _reports %}
+              {{ _row | format(
+                   r.host,
+                   r.env | default(''),
+                   r.result,
+                   (r.build_before | default('')) ~ ((' > ' ~ r.build_after) if r.build_after is defined else ''),
+                   ((r.c_used_percent ~ '% / ' ~ r.c_free_gb ~ 'G') if r.c_used_percent is defined else '-'),
+                   ('PENDING' if (r.reboot_pending | default(false) | bool) else ('DONE' if (r.rebooted | default(false) | bool) else 'no')),
+                   (r.datastores | default([]) | map(attribute='name') | zip(r.datastores | default([]) | map(attribute='used_percent')) | map('join', ' ') | map('regex_replace', '$', '%') | join(', ')) or '-',
+                   (r.to_install | default([]) | length) if r.to_install is defined else '-',
+                   (r.installed_now | default([]) | join(',')) or '-',
+                   (r.already_installed | default([]) | join(',')) or '-',
+                   (r.not_applicable | default([]) | join(',')) or '-') }}
+              {% if r.failed_step is defined %}
+                 -> failed at: {{ r.failed_step }} | {{ r.error | default('') | truncate(140) }}
+              {% endif %}
+              {% if r.evidence_file is defined %}
+                 -> evidence: {{ r.evidence_file }} | snapshot: {{ r.snapshot | default('none') }}
+              {% endif %}
+              {% if r.to_install | default([]) | length > 0 %}
+                 -> will install: {{ r.to_install | join(', ') }}
+              {% endif %}
+              {% endfor %}
           ansible.builtin.debug:
-            msg: >-
-              {{ item.host }} [{{ item.env }}] {{ item.result }}
-              {{- ' | ' ~ (item.installed_now | default([]) | join(', ') or 'nothing new') ~ ' | build ' ~ item.build_before | default('') ~ ' -> ' ~ item.build_after if item.build_after is defined else '' }}
-              {{- ' | evidence ' ~ item.evidence_file if item.evidence_file is defined else '' }}
-              {{- ' | failed at: ' ~ item.failed_step if item.failed_step is defined else '' }}
-          loop: "{{ _reports }}"
-          loop_control:
-            label: "{{ item.host }}"
+            msg: "{{ _table.splitlines() }}"
 
         - name: Save the summary on the AAP job
           ansible.builtin.set_stats:
