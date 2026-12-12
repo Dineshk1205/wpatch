@@ -7,25 +7,30 @@
 #   rollback_snapshot_name optional; empty = newest snapshot made by this automation
 #   rollback_confirm       must be "yes"
 
-- name: Check the rollback request
-  hosts: localhost
-  gather_facts: false
-  tasks:
-    - name: Check the confirmation and the target
-      ansible.builtin.assert:
-        that:
-          - (rollback_confirm | default('')) == 'yes'
-          - (rollback_target | default('')) | length > 0
-          - (query('ansible.builtin.inventory_hostnames', rollback_target ~ ':&windows') | length) == 1
-        fail_msg: >-
-          Rollback needs rollback_confirm=yes and rollback_target set to exactly one onboarded
-          Windows VM (the VM name in vCenter).
-        quiet: true
-
 - name: Roll back the server
-  hosts: "{{ rollback_target }}:&windows"
+  hosts: "{{ rollback_target | default('NO_TARGET_GIVEN') }}:&windows"
   gather_facts: false
   tasks:
+    - name: Check the rollback request (once, on the execution environment)
+      run_once: true
+      delegate_to: localhost
+      any_errors_fatal: true
+      vars:
+        ansible_connection: local
+        ansible_shell_type: sh
+        ansible_become: false
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      block:
+        - name: Check the confirmation and the target
+          ansible.builtin.assert:
+            that:
+              - (rollback_confirm | default('')) == 'yes'
+              - (ansible_play_hosts_all | length) == 1
+            fail_msg: >-
+              Rollback needs rollback_confirm=yes and rollback_target set to exactly one onboarded
+              Windows VM (the VM name in vCenter). Matched: {{ ansible_play_hosts_all }}
+            quiet: true
+
     - name: Revert to the snapshot and power on the VM
       ansible.builtin.include_role:
         name: vsphere_snapshot
