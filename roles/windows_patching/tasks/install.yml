@@ -1,0 +1,53 @@
+---
+- name: Start with an empty result list
+  ansible.builtin.set_fact:
+    patch_results: []
+    rebooted: false
+
+- name: Install the patches one at a time, in order
+  ansible.builtin.include_tasks: install_one.yml
+  loop: "{{ patches_to_install }}"
+  loop_control:
+    loop_var: patch
+    label: "{{ patch.kb }}"
+
+- name: Check whether Windows now needs a reboot
+  ansible.windows.win_powershell:
+    script: "{{ lookup('ansible.builtin.file', 'host_state.ps1') }}"
+  register: _state_installed
+  changed_when: false
+
+- name: Decide on the reboot
+  ansible.builtin.set_fact:
+    reboot_needed: >-
+      {{ (patch_results | selectattr('reboot_required') | list | length > 0)
+         or (_state_installed.output[0].reboot_pending | bool) }}
+
+- name: Reboot to finish the installation
+  when:
+    - reboot_needed | bool
+    - win_allow_reboot | bool
+  block:
+    - name: Reboot
+      ansible.windows.win_reboot:
+        msg: "Reboot by AAP to finish patching"
+        reboot_timeout: "{{ win_reboot_timeout }}"
+        post_reboot_delay: "{{ win_post_reboot_delay }}"
+
+    - name: Check whether a second reboot is needed
+      ansible.windows.win_powershell:
+        script: "{{ lookup('ansible.builtin.file', 'host_state.ps1') }}"
+      register: _state_rebooted
+      changed_when: false
+
+    # Some servicing operations finish only after a second restart.
+    - name: Reboot a second time if Windows still asks for it
+      ansible.windows.win_reboot:
+        msg: "Second reboot by AAP to finish patching"
+        reboot_timeout: "{{ win_reboot_timeout }}"
+        post_reboot_delay: "{{ win_post_reboot_delay }}"
+      when: _state_rebooted.output[0].reboot_pending | bool
+
+    - name: Remember that the server was rebooted
+      ansible.builtin.set_fact:
+        rebooted: true

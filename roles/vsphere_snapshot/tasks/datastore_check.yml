@@ -1,0 +1,123 @@
+---
+# VMware only: fail if any datastore used by the VM is more than
+# vmware_datastore_max_used_percent (default 80) full.
+#
+# 1. vmware.vmware.vm_info      -> names of the VM's datastores (hw_datastores)
+# 2. vCenter REST API           -> capacity and free_space of each datastore (bytes)
+#    POST   /api/session            log in (user/password from the AAP vCenter credential)
+#    GET    /api/vcenter/datastore  list datastores by name
+#    DELETE /api/session            log out
+
+- name: Check VMware datastore usage
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_shell_type: sh
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    _vc_host: "{{ (vcenter_hostname | default(lookup('ansible.builtin.env', 'VMWARE_HOST'))) | regex_replace('^https?://', '') | regex_replace('/.*$', '') }}"
+    _vc_user: "{{ vcenter_username | default(lookup('ansible.builtin.env', 'VMWARE_USER')) }}"
+    _vc_pass: "{{ vcenter_password | default(lookup('ansible.builtin.env', 'VMWARE_PASSWORD')) }}"
+    _limit: "{{ vmware_datastore_max_used_percent | default(80) | float }}"
+  block:
+    - name: Find the datastores of {{ vmware_vm_name }}
+      vmware.vmware.vm_info:
+        uuid: "{{ vmware_instance_uuid }}"
+        use_instance_uuid: true
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+      register: _vm_info
+
+    - name: Keep the datastore names
+      ansible.builtin.set_fact:
+        _vm_datastores: "{{ _vm_info.vms[0].hw_datastores | default([]) }}"
+
+    - name: Check the VM has at least one datastore
+      ansible.builtin.assert:
+        that: (_vm_datastores | length) > 0
+        fail_msg: "Could not find the datastores of {{ vmware_vm_name }}."
+        quiet: true
+
+    - name: Log in to the vCenter API
+      ansible.builtin.uri:
+        url: "https://{{ _vc_host }}/api/session"
+        method: POST
+        url_username: "{{ _vc_user }}"
+        url_password: "{{ _vc_pass }}"
+        force_basic_auth: true
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+        status_code: [200, 201]
+      register: _vc_session
+      no_log: true
+
+    - name: Read datastore capacity and free space
+      ansible.builtin.uri:
+        url: "https://{{ _vc_host }}/api/vcenter/datastore?{{ _vm_datastores | map('urlencode') | map('regex_replace', '^', 'names=') | join('&') }}"
+        method: GET
+        headers:
+          vmware-api-session-id: "{{ _vc_session.json }}"
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+        return_content: true
+      register: _ds
+
+    - name: Log out of the vCenter API
+      ansible.builtin.uri:
+        url: "https://{{ _vc_host }}/api/session"
+        method: DELETE
+        headers:
+          vmware-api-session-id: "{{ _vc_session.json }}"
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+        status_code: [200, 204]
+      failed_when: false
+
+    - name: Work out the usage of each datastore
+      ansible.builtin.set_fact:
+        vmware_datastore_usage: >-
+          {{ vmware_datastore_usage | default([]) | rejectattr('name', 'equalto', item.name) | list
+             + [{'name': item.name,
+                 'capacity_gb': ((item.capacity | int) / 1073741824) | round(1),
+                 'free_gb': ((item.free_space | int) / 1073741824) | round(1),
+                 'used_percent': ((((item.capacity | int) - (item.free_space | int)) * 100.0 / (item.capacity | int)) | round(1))
+                                 if (item.capacity | default(0) | int) > 0 else 100.0}] }}
+      loop: "{{ _ds.json }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Check every datastore of the VM was found
+      ansible.builtin.assert:
+        that: (_vm_datastores | difference(vmware_datastore_usage | map(attribute='name') | list) | length) == 0
+        fail_msg: >-
+          vCenter did not return usage for: {{ _vm_datastores | difference(vmware_datastore_usage | map(attribute='name') | list) }}.
+          Check the AAP vCenter account can read these datastores.
+        quiet: true
+
+    - name: Show the usage of each datastore
+      ansible.builtin.debug:
+        msg: "Datastore {{ item.name }}: {{ item.used_percent }}% used, {{ item.free_gb }} GB free of {{ item.capacity_gb }} GB"
+      loop: "{{ vmware_datastore_usage | selectattr('name', 'in', _vm_datastores) | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Fail if a datastore is more than {{ _limit | int }}% used
+      ansible.builtin.assert:
+        that: (_too_full | length) == 0 or (storage_check_override | default(false) | bool)
+        fail_msg: >-
+          {% for ds in _too_full %}Datastore {{ ds.name }} is {{ ds.used_percent }}% used
+          ({{ ds.free_gb }} GB free of {{ ds.capacity_gb }} GB), more than {{ _limit | int }}%.
+          {% endfor %}Please clean up storage or add space and retry,
+          or run again with storage_check_override=true to continue.
+        success_msg: "All datastores of {{ vmware_vm_name }} are at or below {{ _limit | int }}% used."
+      vars:
+        _too_full: >-
+          {{ vmware_datastore_usage | selectattr('name', 'in', _vm_datastores)
+             | selectattr('used_percent', 'gt', _limit | float) | list }}
+
+    - name: "Warn: a datastore is over the limit but the storage checks were overridden"
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ _over | map(attribute='name') | join(', ') }} over {{ _limit | int }}% used.
+          Continuing because the storage checks were overridden by approval.
+      vars:
+        _over: >-
+          {{ vmware_datastore_usage | selectattr('name', 'in', _vm_datastores)
+             | selectattr('used_percent', 'gt', _limit | float) | list }}
+      when: _over | length > 0

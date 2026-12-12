@@ -1,0 +1,19 @@
+---
+# Settings shared by every server. No host names or addresses here:
+#   - servers come from vCenter (VMs tagged patch-group / windows-sit|uat|prod)
+#   - the patch server URL is set on the AAP job template:  win_patch_base_url: http://<server>/<folder>/
+# Override any value per environment in windows_sit.yml / windows_uat.yml / windows_prod.yml,
+# or for one run with AAP extra variables.
+
+# Pre-patch snapshot: disks only (no memory), kept this many days, then deleted.
+snapshot_retention_days: 3
+snapshot_name_prefix: aap-prepatch
+
+# Fail before patching if a VM datastore or C: is more than this % used.
+vmware_datastore_max_used_percent: 80
+win_c_max_used_percent: 80
+
+# vCenter certificate check. false = lab with a self-signed vCenter certificate.
+# Set true when vCenter has a trusted certificate (also in inventory/vmware.vms.yml).
+vmware_validate_certs: false
+vmware_snapshot_quiesce: true      # VSS-consistent snapshot through VMware Tools

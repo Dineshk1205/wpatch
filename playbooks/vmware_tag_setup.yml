@@ -1,0 +1,32 @@
+---
+# Run once per vCenter: creates the tag category "patch-group" and the tags
+# windows-sit, windows-uat, windows-prod. Safe to run again.
+- name: Create the vSphere tags used for patch groups
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Create the tag category (one patch group per VM)
+      vmware.vmware.tag_categories:
+        tag_categories:
+          - name: patch-group
+            description: Windows patch group used by AAP
+            cardinality: SINGLE
+            associable_types:
+              - VirtualMachine
+        state: present
+        validate_certs: "{{ vmware_validate_certs | bool }}"
+
+    - name: Create the tags
+      vmware.vmware.tags:
+        tags:
+          - name: windows-sit
+            category_name: patch-group
+            description: Windows SIT servers
+          - name: windows-uat
+            category_name: patch-group
+            description: Windows UAT servers
+          - name: windows-prod
+            category_name: patch-group
+            description: Windows PROD servers
+        state: present
+        validate_certs: "{{ vmware_validate_certs | bool }}"
