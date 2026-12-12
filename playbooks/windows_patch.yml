@@ -172,6 +172,15 @@
               Snapshot for rollback: {{ snapshot_name | default('none') }}.
               Error: {{ ansible_failed_result.msg | default('') }}
 
+      always:
+        # Runs after success AND after failure: the .msu files never stay on the server.
+        - name: Delete the downloaded patch files from the server
+          ansible.windows.win_file:
+            path: "{{ win_patch_dir }}"
+            state: absent
+          when: win_cleanup_patch_files | default(true) | bool
+          ignore_errors: true   # an unreachable server must not hide the real error above
+
     - name: Show the result for this server
       ansible.builtin.debug:
         var: patch_report
