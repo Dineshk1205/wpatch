@@ -1,6 +1,0 @@
----
-patch_env: SIT
-# Example of an environment-specific setting:
-# win_health_urls:
-#   - url: http://localhost/health
-#     status: 200

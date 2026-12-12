@@ -1,6 +1,0 @@
----
-collections:
-  - name: ansible.windows        # win_hotfix is in ansible.windows 2.6.0 and later
-    version: ">=2.6.0"
-  - name: vmware.vmware          # vm_info, vm_snapshot, vm_snapshot_info, vm_snapshot_revert, tags, vms inventory
-    version: ">=2.9.0"

@@ -1,9 +1,0 @@
----
-patch_env: PROD
-# PROD servers are patched only when allow_prod=true is passed, which the
-# "Windows Patching | PROD" workflow does after its approval step.
-# Do not set allow_prod here.
-
-# Stricter defaults for production:
-win_min_free_gb: 20
-win_reboot_if_pending_before: false   # stop and let a person look at an unexplained pending reboot
