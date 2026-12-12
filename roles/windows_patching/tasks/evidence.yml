@@ -13,13 +13,10 @@
       $Ansible.Changed = $false
       $cv = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
       $os = Get-CimInstance -ClassName Win32_OperatingSystem
+      # Plain text lines (not nested objects), so they survive the JSON conversion of win_powershell.
       $hotfixes = @(Get-HotFix -ErrorAction SilentlyContinue | Where-Object { $Kbs -contains $_.HotFixID } | ForEach-Object {
-          [pscustomobject]@{
-              kb           = $_.HotFixID
-              installed_on = if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') } else { '' }
-              installed_by = [string]$_.InstalledBy
-              description  = [string]$_.Description
-          }
+          $on = if ($_.InstalledOn) { $_.InstalledOn.ToString('yyyy-MM-dd') } else { 'date unknown' }
+          '{0} installed {1} by {2}' -f $_.HotFixID, $on, $_.InstalledBy
       })
       [pscustomobject]@{
           computer_name = $env:COMPUTERNAME
@@ -49,8 +46,8 @@
       kbs_already_installed: "{{ patches_already | default([]) | map(attribute='kb') | list }}"
       kbs_not_applicable: "{{ patches_not_applicable | default([]) | map(attribute='kb') | list }}"
       patch_files: "{{ win_patches | map(attribute='file') | list }}"
-      patch_source: "{{ hostvars['localhost']['_patch_folder'] | default(win_patch_base_url) }}"
-      dism_verified: true
+      patch_source: "{{ win_patch_folder | default(win_patch_base_url) }}"
+      dism_results: "{{ patch_results | default([]) | map(attribute='kb') | zip(patch_results | default([]) | map(attribute='dism_exit_code')) | map('join', ' exit ') | list }}"
       windows_hotfix_list: "{{ _evidence_read.output[0].hotfixes }}"
       rebooted: "{{ rebooted | default(false) | bool }}"
       last_boot_before_utc: "{{ state_before.last_boot_utc }}Z"
@@ -112,8 +109,8 @@
       - "Already present : {{ patch_evidence.kbs_already_installed | join(', ') or 'none' }} (not reinstalled)"
       - "Not applicable  : {{ patch_evidence.kbs_not_applicable | join(', ') or 'none' }}"
       - "Patch source    : {{ patch_evidence.patch_source }}"
-      - "Windows hotfixes: {{ patch_evidence.windows_hotfix_list | map(attribute='kb') | zip(patch_evidence.windows_hotfix_list | map(attribute='installed_on')) | map('join', ' installed ') | join('; ') or 'see DISM check' }}"
-      - "DISM verified   : yes"
+      - "DISM result     : {{ patch_evidence.dism_results | join('; ') or 'none' }} (0 = installed, 3010 = installed + reboot)"
+      - "Windows hotfixes: {{ patch_evidence.windows_hotfix_list | join('; ') or 'not listed by Get-HotFix' }}"
       - "Rebooted        : {{ 'yes, last boot ' ~ patch_evidence.last_boot_after_utc if patch_evidence.rebooted | bool else 'no' }}"
       - "Snapshot        : {{ patch_evidence.snapshot }} (kept {{ patch_evidence.snapshot_kept_days }} days)"
       - "Started/finished: {{ patch_evidence.started_utc }} / {{ patch_evidence.finished_utc }}"
