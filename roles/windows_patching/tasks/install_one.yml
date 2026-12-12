@@ -1,4 +1,79 @@
 ---
+# Installs one .msu with DISM, the method Microsoft documents for Windows Server 2025 /
+# Windows 11 24H2 updates (and earlier versions):
+#   DISM /Online /Add-Package /PackagePath:<file>.msu
+# Files are installed one at a time, oldest KB first (checkpoint update before the latest update).
+# DISM exit codes: 0 = installed, 3010 = installed, reboot needed,
+#                  0x800f081e = not applicable to this server (reported, not a failure). Anything else fails.
+- name: "Install {{ patch.kb }} ({{ patch.file }})"
+  ansible.windows.win_powershell:
+    script: |
+      param([string]$Path)
+      $out = & "$env:SystemRoot\System32\dism.exe" /Online /Add-Package "/PackagePath:$Path" /Quiet /NoRestart /English 2>&1 | Out-String
+      $code = $LASTEXITCODE
+      $hex = '0x{0:X8}' -f $code
+      $status = switch ($code) {
+          0           { 'installed' }
+          3010        { 'installed, reboot needed' }
+          -2146498530 { 'not applicable' }        # 0x800F081E
+          default     { 'failed' }
+      }
+      $Ansible.Changed = ($code -eq 0 -or $code -eq 3010)
+      if ($status -eq 'failed') { $Ansible.Failed = $true }
+      [pscustomobject]@{
+          exit_code       = $code
+          exit_code_hex   = $hex
+          status          = $status
+          reboot_required = ($code -eq 3010)
+          dism_output     = ($out.Trim() -split "`r?`n" | Select-Object -Last 15) -join "`n"
+      }
+    parameters:
+      Path: "{{ win_patch_dir }}\\{{ patch.file }}"
+  become: true
+  become_method: runas
+  become_user: SYSTEM
+  async: "{{ win_install_timeout | int }}"
+  poll: 30
+  register: _dism
+
+- name: "Show the DISM result for {{ patch.kb }}"
+  ansible.builtin.debug:
+    msg: "{{ patch.kb }}: {{ _dism.output[0].status }} (DISM exit {{ _dism.output[0].exit_code }} / {{ _dism.output[0].exit_code_hex }})"
+
+- name: "Record {{ patch.kb }} as not applicable"
+  ansible.builtin.set_fact:
+    patches_not_applicable: "{{ (patches_not_applicable | default([])) + [patch] }}"
+  when: _dism.output[0].status == 'not applicable'
+
+- name: "Record the result of {{ patch.kb }}"
+  ansible.builtin.set_fact:
+    patch_results: >-
+      {{ patch_results + [{
+           'kb': patch.kb,
+           'file': patch.file,
+           'changed': true,
+           'reboot_required': _dism.output[0].reboot_required | bool,
+           'dism_exit_code': _dism.output[0].exit_code
+         }] }}
+  when: _dism.output[0].status != 'not applicable'
+
+- name: "Reboot after {{ patch.kb }} before the next patch"
+  ansible.windows.win_reboot:
+    msg: "Reboot by AAP after {{ patch.kb }}"
+    reboot_timeout: "{{ win_reboot_timeout }}"
+    post_reboot_delay: "{{ win_post_reboot_delay }}"
+  when:
+    - win_reboot_between_patches | bool
+    - win_allow_reboot | bool
+    - _dism.output[0].reboot_required | bool
+
+- name: "Remember the reboot after {{ patch.kb }}"
+  ansible.builtin.set_fact:
+    rebooted: true
+  when:
+    - win_reboot_between_patches | bool
+    - win_allow_reboot | bool
+    - _dism.output[0].reboot_required | bool---
 # Installs one .msu with DISM (ansible.windows.win_hotfix).
 # Runs async so a long cumulative update does not depend on one open SSH session.
 - name: "Install {{ patch.kb }} ({{ patch.file }})"
